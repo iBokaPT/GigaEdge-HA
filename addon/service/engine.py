@@ -68,9 +68,10 @@ def mem_kib(path, field):
 async def watch_memory(pid, metrics):
     while True:
         available = mem_kib(Path("/proc/meminfo"), "MemAvailable")
-        rss = mem_kib(Path(f"/proc/{pid}/status"), "VmRSS") or 0
-        metrics["peak_kib"] = max(metrics["peak_kib"], rss)
-        if (available is not None and available < 640 * 1024) or rss > 1400 * 1024:
+        rss = mem_kib(Path(f"/proc/{pid}/status"), "VmRSS")
+        if rss is not None:
+            metrics["peak_kib"] = max(metrics["peak_kib"] or 0, rss)
+        if (available is not None and available < 640 * 1024) or (rss is not None and rss > 1400 * 1024):
             raise ValueError("Недостаточно свободной памяти для безопасного продолжения.")
         await asyncio.sleep(0.2)
 
@@ -100,7 +101,7 @@ class Engine:
                     self.binary, stage, self.graphs / stage, voice, output, env=env,
                     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL,
                     stderr=asyncio.subprocess.DEVNULL)
-                metrics = {"peak_kib": 0}
+                metrics = {"peak_kib": None}
                 communication = asyncio.create_task(process.communicate(data))
                 monitor = asyncio.create_task(watch_memory(process.pid, metrics))
                 try:
@@ -117,8 +118,8 @@ class Engine:
                     monitor.cancel()
                     await asyncio.gather(monitor, communication, return_exceptions=True)
                     if self.options["diagnostics"]:
-                        logging.info("stage=%s wall_ms=%d peak_rss_kib=%d exit=%s", stage,
-                                     (time.monotonic()-start)*1000, metrics["peak_kib"], process.returncode)
+                        logging.info("stage=%s wall_ms=%d peak_rss_kib=%s exit=%s", stage,
+                                     (time.monotonic()-start)*1000, metrics["peak_kib"] or "n/a", process.returncode)
                 if process.returncode or not output.is_file() or output.stat().st_size > 16_000_000:
                     raise ValueError(f"Ошибка этапа {stage}. Проверьте конфигурацию и доступность сервера.")
                 result = output.read_bytes()

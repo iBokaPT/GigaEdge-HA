@@ -104,6 +104,18 @@ async def run(args):
                     raise RuntimeError("Ожидалась ошибка MCP")
                 finally:
                     options["mcp_url"] = healthy
+            if args.check_room:
+                simulation.switch("lake_house")
+                def lights():
+                    return {(d["room"], d["name"]): next(p["value"] for p in d["parameters"] if p["name"] == "on_off")
+                            for d in simulation.scene()["devices"] if d["domain"] == "light"}
+                before = lights()
+                answer = await exchange(port, [Event("gigaedge-command", {"key": "test-only", "text": "Выключи свет."})])
+                after = lights()
+                changed = [key for key, initial in before.items() if after[key] != initial]
+                if ("Кухня", "Свет на кухне") not in changed or any(room != "Кухня" for room, _ in changed):
+                    raise RuntimeError(f"Ошибка выбора комнаты: {answer!r}, изменённые лампы: {changed}")
+                print("Команда без названия комнаты:", answer, changed, flush=True)
             fmt = dict(rate=16000, width=2, channels=1)
             started = time.monotonic()
             for index in range(args.repeat):
@@ -135,6 +147,7 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, default=ROOT / ".local/worker/gigaedge_worker")
     parser.add_argument("--repeat", type=int, default=2)
     parser.add_argument("--reconnect", action="store_true")
+    parser.add_argument("--check-room", action="store_true", help="Проверить команду без названия комнаты")
     parser.add_argument("--ha-python", type=Path, help="Дополнительно выполнить цикл штатными клиентами HA Core")
     parser.add_argument("--models", type=Path, default=EXAMPLE / "model")
     parser.add_argument("wav", nargs="?", type=Path)
