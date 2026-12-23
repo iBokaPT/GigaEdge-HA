@@ -126,8 +126,10 @@ async def main():
     os.umask(0o077)
     os.nice(10)
     options = json.loads(Path("/data/options.json").read_text())
-    if Path("/proc/self/oom_score_adj").exists():
+    try:
         Path("/proc/self/oom_score_adj").write_text("500")
+    except OSError as error:
+        logging.warning("Ядро не позволило задать приоритет OOM (%s). Контроль памяти включён.", error.errno)
     folder = Path("/config")
     private = Path("/data")
     imported = folder / "mcp_token"

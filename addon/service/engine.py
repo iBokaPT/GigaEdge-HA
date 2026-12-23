@@ -12,7 +12,7 @@ import yaml
 
 
 def secret(path):
-    flags = os.O_RDONLY | os.O_NOFOLLOW
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(path, flags), encoding="utf-8") as handle:
         mode = os.fstat(handle.fileno()).st_mode
         if not stat.S_ISREG(mode) or mode & 0o077:
@@ -47,7 +47,9 @@ def prepare_graphs(models, working, room):
         dest = working / stage
         dest.mkdir()
         (dest / "meta.json").write_text(json.dumps({"core": ".", "parts": {}}))
-        (dest / "config.yaml").write_text(yaml.safe_dump(graph, allow_unicode=True, sort_keys=False))
+        # JSON is a YAML subset. Escaped newlines preserve the LLM's two-newline
+        # stop sequence verbatim in yaml-cpp, including at the end of a scalar.
+        (dest / "config.yaml").write_text(json.dumps(graph, ensure_ascii=False, indent=2))
         for path in source.iterdir():
             if path.name != "config.yaml":
                 (dest / path.name).symlink_to(path.resolve(), target_is_directory=path.is_dir())
@@ -87,6 +89,7 @@ class Engine:
         async with self.lock:
             env = dict(os.environ, NO_PROXY="*", no_proxy="*", OMP_NUM_THREADS="2")
             env.pop("SUPERVISOR_TOKEN", None)
+            env.pop("GIGA_EDGE_HA_TOKEN", None)
             if stage == "function_calling":
                 env["GIGA_EDGE_HA_URL"] = self.options["mcp_url"]
                 env["GIGA_EDGE_HA_TOKEN"] = secret(self.secrets / "mcp_token")

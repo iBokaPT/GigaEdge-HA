@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -20,7 +21,8 @@ import house
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--wav", type=Path, help="16 kHz mono PCM16: выключи свет на кухне")
+    parser.add_argument("--wav", type=Path, help="16 kHz mono PCM16: Гига Ёж, выключи свет на кухне")
+    parser.add_argument("--reply", type=Path, help="Сохранить проверенный звуковой ответ")
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
     if args.repeat < 1:
@@ -50,6 +52,8 @@ def main():
             with wave.open(str(audio)) as wav:
                 if wav.getframerate() != 24000 or not wav.getnframes() or not any(wav.readframes(wav.getnframes())):
                     raise RuntimeError("Нет синтезированного ответа PCM 24 кГц")
+            if args.reply:
+                shutil.copyfile(audio, args.reply)
             audio.unlink()
             print(json.dumps({"iteration": index + 1, "lamp": "off", "wall_s": round(time.monotonic()-started, 2)}))
         server.shutdown()

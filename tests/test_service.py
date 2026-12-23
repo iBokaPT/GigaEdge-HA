@@ -108,3 +108,18 @@ class SecretTests(unittest.TestCase):
             link.symlink_to(path)
             with self.assertRaises(OSError):
                 secret(link)
+
+
+async def serve_test_engine():
+    service = Server(RecordingEngine(), "test-pair")
+    listener = await asyncio.start_server(service.serve, "127.0.0.1", 0)
+    async with listener:
+        print(listener.sockets[0].getsockname()[1], flush=True)
+        await listener.serve_forever()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--serve"]:
+        asyncio.run(serve_test_engine())
+    else:
+        unittest.main()

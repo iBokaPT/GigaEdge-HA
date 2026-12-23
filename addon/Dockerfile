@@ -25,6 +25,12 @@ RUN cmake -S native -B out -DSDK_ROOT="$SDK" -DGIGA_EDGE_DEPS_BUILD="$SDK/build_
       -DCMAKE_FIND_ROOT_PATH="$SDK/build_linux_aarch64/install" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 && \
     cmake --build out --parallel "$JOBS" --target gigaedge_worker && \
     aarch64-linux-gnu-strip out/gigaedge_worker && file out/gigaedge_worker | grep -q 'ARM aarch64'
+RUN mkdir -p /notices/sdk /notices/dependencies && cd "$SDK" && \
+    cp LICENSE NOTICE /notices/sdk && \
+    find giga_edge -type f \( -iname 'license*' -o -iname 'copying*' \) -exec cp --parents '{}' /notices/sdk \; && \
+    cd build_linux_aarch64/downloads && \
+    find . -maxdepth 2 -type f \( -iname 'license*' -o -iname 'copying*' -o -iname 'notice*' -o -iname 'ThirdPartyNotices*' \) \
+      -exec cp --parents '{}' /notices/dependencies \;
 COPY scripts/models.py scripts/
 COPY locks/models.json locks/
 RUN python scripts/models.py --dest /models
@@ -42,7 +48,7 @@ COPY --from=build /models/function_calling /opt/models/function_calling
 COPY --from=build /models/tts /opt/models/tts
 COPY --from=build /models/licenses /opt/models/licenses
 COPY --from=build /work/out/gigaedge_worker /opt/bin/
-COPY --from=build /work/.local/src/giga-edge-sdk/LICENSE /work/.local/src/giga-edge-sdk/NOTICE /opt/licenses/sdk/
+COPY --from=build /notices /opt/licenses
 COPY addon/service /opt/service/
 EXPOSE 10350
 ENTRYPOINT ["python", "/opt/service/server.py"]

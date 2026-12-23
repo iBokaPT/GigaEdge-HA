@@ -16,11 +16,11 @@ python3 scripts/models.py --verify
 
 ```bash
 python3 scripts/demo_test.py
-say -v Milena --data-format=LEI16@16000 -o .local/phrase.wav 'Выключи свет на кухне'
-python3 scripts/demo_test.py --wav .local/phrase.wav
+./scripts/test-phrase.sh
+python3 scripts/demo_test.py --wav .local/wake-command.wav --reply .local/reply.wav
 ```
 
-Тест создаёт новый дом на случайном порту loopback. Изначально кухонная лампа включена. Успех требует выключения лампы и непустого WAV-ответа 24 кГц. Голос подаётся из файла после программной активации. Для отдельной проверки микрофона и слова «Ёж» используйте режим voice. Для журнала SDK откройте .local/demo-stderr.log.
+Тест создаёт новый дом на случайном порту loopback. Изначально кухонная лампа включена. Успех требует выключения лампы и непустого WAV-ответа 24 кГц. В режиме WAV официальный spotter должен услышать слово активации в записи. Скрипт создаёт два файла: wake-command.wav со словами «Гига Ёж», паузой и командой для демо, а также phrase.wav с одной командой для Assist. Для короткого варианта используйте `./scripts/test-phrase.sh Ёж`. Режим voice предназначен для испытания с настоящим микрофоном. Журнал SDK находится в .local/demo-stderr.log.
 
 ## Нативный движок Assist на iMac
 
@@ -32,6 +32,22 @@ python3 scripts/demo_test.py --wav .local/phrase.wav
 
 Тест выводит длительность STT, LLM с MCP и TTS в миллисекундах, включая загрузку соответствующей модели. Чередуются женский и мужской голоса. Для серии укажите большее значение --repeat. На Linux включите diagnostics для замеров RSS.
 
+### Проверка штатных клиентов Home Assistant
+
+На Intel iMac окружение для HA Core отделено от окружения сервиса Wyoming. Для воспроизведения проверки протокола после сборки SDK выполните команды ниже. Сборка Python-пакетов из исходников на macOS может потребовать Rust. Тест использует временный каталог, loopback и тестовый движок.
+
+```bash
+.local/tools/bin/python -m pip install uv==0.14.0
+export UV_CACHE_DIR="$PWD/.local/uv-cache" UV_PYTHON_INSTALL_DIR="$PWD/.local/python"
+.local/tools/bin/uv venv --python 3.14.10 .local/ha-test
+OPENSSL_DIR="$PWD/.local/src/giga-edge-sdk/build_macos_x64/install" OPENSSL_STATIC=1 \
+  .local/tools/bin/uv pip sync --python .local/ha-test/bin/python locks/ha-test-imac.txt
+.local/ha-test/bin/python tests/ha_core_check.py
+.local/tools/bin/python scripts/assist_test.py .local/phrase.wav --ha-python .local/ha-test/bin/python
+```
+
+Последняя команда запускает настоящее распознавание через Wyoming-клиент HA Core, передаёт распознанный текст отдельной ConversationEntity и получает WAV штатным TTS-клиентом HA. Изменение лампы проверяется в симуляторе SDK. Живой сервер HA для этого теста не требуется.
+
 ## Образ ARM64
 
 Сборка использует Docker Buildx на внешней машине Linux x86_64 либо в Linux VM. Рабочий каталог — корень репозитория. Все стадии с командами компиляции исполняются на amd64. Используются aarch64-linux-gnu-g++, toolchain SDK linux_aarch64 и профиль llama.cpp cortex-a55. Для исполнения теста ARM64 на x86_64 требуется binfmt/QEMU.
@@ -40,6 +56,7 @@ python3 scripts/demo_test.py --wav .local/phrase.wav
 docker buildx build --platform linux/arm64 -f addon/Dockerfile --load -t gigaedge:check .
 docker image inspect gigaedge:check --format '{{.Os}}/{{.Architecture}}'
 docker run --rm --entrypoint ldd gigaedge:check /opt/bin/gigaedge_worker
+./scripts/check-image.sh gigaedge:check
 ```
 
 Версии зависимостей SDK определяет tools/scripts/download_dependencies.sh в закреплённом коммите. Снимок Debian и digest базового образа указаны в Dockerfile. Python-библиотеки перечислены в addon/requirements.txt. CI проверяет ELF и загрузку бинарника под эмуляцией перед публикацией по тегу. Успех этих проверок требует отдельного прогона на Green для подтверждения совместимости.

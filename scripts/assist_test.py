@@ -1,7 +1,10 @@
 """Measure isolated SDK stages and check their effects in the official virtual house."""
 import argparse
+from array import array
 import asyncio
 import json
+import logging
+import math
 from pathlib import Path
 import statistics
 import sys
@@ -44,19 +47,19 @@ async def exchange(port, events):
         writer.close()
         await writer.wait_closed()
 
-
-
 async def run(args):
-    with wave.open(str(args.wav)) as wav:
-        if (wav.getframerate(), wav.getsampwidth(), wav.getnchannels()) != (16000, 2, 1):
-            raise ValueError("Требуется WAV PCM16, моно, 16000 Гц")
-        pcm = wav.readframes(wav.getnframes())
+    pcm = None
+    if args.wav:
+        with wave.open(str(args.wav)) as wav:
+            if (wav.getframerate(), wav.getsampwidth(), wav.getnchannels()) != (16000, 2, 1):
+                raise ValueError("Expected 16 kHz, PCM16 mono")
+            pcm = wav.readframes(wav.getnframes())
     simulation = house.Handler.house = house.House(EXAMPLE / "virtual_house/houses", "lake_house")
     with ThreadingHTTPServer(("127.0.0.1", 0), house.Handler) as server, tempfile.TemporaryDirectory() as work:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         path = Path(work)
         options = dict(mcp_url=f"http://127.0.0.1:{server.server_port}/api/mcp/assist", diagnostics=True)
-        prepare_graphs(EXAMPLE / "model", path, "Кухня")
+        prepare_graphs(args.models, path, "Кухня")
         token = path / "mcp_token"
         token.write_text("virtual-house")
         token.chmod(0o600)
@@ -74,6 +77,22 @@ async def run(args):
             return result
 
         async with listener:
+            if args.ha_python:
+                test = await asyncio.create_subprocess_exec(args.ha_python, ROOT / "tests/ha_core_check.py",
+                                                           "--virtual-port", str(port), "--wav", str(args.wav))
+                if await test.wait() or "state: 'off'" not in simulation.call(
+                    house.READ_TOOL, {"name": "Свет на кухне"})["result"]:
+                    raise RuntimeError("Конвейер клиентов HA Core не выключил виртуальную лампу")
+            if pcm is None:
+                # The container test needs no microphone or external speech fixture.
+                spoken = await exchange(port, [Event("synthesize", {
+                    "text": "Выключи свет на кухне.", "voice": {"name": "voice_1"}})])
+                source = array("h", spoken)
+                # 24 kHz to 16 kHz with linear interpolation at half-sample positions.
+                mono = array("h")
+                for i in range(0, len(source) - 2, 3):
+                    mono.extend((source[i], (source[i+1] + source[i+2]) // 2))
+                pcm = mono.tobytes()
             if args.reconnect:
                 healthy = options["mcp_url"]
                 options["mcp_url"] = healthy + "/unavailable"
@@ -86,6 +105,7 @@ async def run(args):
                 finally:
                     options["mcp_url"] = healthy
             fmt = dict(rate=16000, width=2, channels=1)
+            started = time.monotonic()
             for index in range(args.repeat):
                 simulation.switch("lake_house")
                 voice = ["voice_1", "voice_2"][index % 2]
@@ -103,7 +123,10 @@ async def run(args):
                 print(json.dumps({"turn": index+1, "request": text, "answer": answer,
                                   "voice": voice, "audio_s": round(len(audio)/48000, 2),
                                   "stage_ms": {k: v[-1] for k, v in timings.items()}}, ensure_ascii=False), flush=True)
-        print(json.dumps({"median_ms": {k: statistics.median(v) for k, v in timings.items()}}))
+        print(json.dumps({"turns": args.repeat, "elapsed_s": round(time.monotonic()-started, 2),
+                          "input_audio_s": round(len(pcm)/32000, 2),
+                          "median_ms": {k: statistics.median(v) for k, v in timings.items()},
+                          "p95_ms": {k: sorted(v)[math.ceil(len(v)*0.95)-1] for k, v in timings.items()}}))
         server.shutdown()
 
 
@@ -112,5 +135,13 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, default=ROOT / ".local/worker/gigaedge_worker")
     parser.add_argument("--repeat", type=int, default=2)
     parser.add_argument("--reconnect", action="store_true")
-    parser.add_argument("wav", type=Path)
-    asyncio.run(run(parser.parse_args()))
+    parser.add_argument("--ha-python", type=Path, help="Дополнительно выполнить цикл штатными клиентами HA Core")
+    parser.add_argument("--models", type=Path, default=EXAMPLE / "model")
+    parser.add_argument("wav", nargs="?", type=Path)
+    args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error("--repeat must be positive")
+    if args.ha_python and not args.wav:
+        parser.error("--ha-python requires a command WAV")
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    asyncio.run(run(args))

@@ -86,6 +86,7 @@ void Converse(RuntimeManager& manager, const std::string& query, const std::stri
     runtime->Subscribe<AssistantResult>({}, "assistant_result", [&](const auto& result, const std::any&) {
       if (result.is_final && result.tool_calls.empty() && result.status != AssistantStatus::SKIPPED) {
         if (result.status == AssistantStatus::OK) out << result.text;
+        else std::cerr << "SDK command failed: " << result.error << '\n';
         done.store(true);
       }
     });
