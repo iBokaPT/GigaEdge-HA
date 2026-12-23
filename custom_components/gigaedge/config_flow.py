@@ -1,7 +1,10 @@
 """Pair a local assistant."""
 from homeassistant import config_entries
 from homeassistant.helpers import selector
-import voluptuous as vol
+try:
+    import probatio as vol
+except ImportError:  # Older HA Core versions use Voluptuous schemas.
+    import voluptuous as vol
 
 from . import DOMAIN
 from .client import request

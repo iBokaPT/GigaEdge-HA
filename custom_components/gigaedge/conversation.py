@@ -29,5 +29,8 @@ class GigaEdgeAgent(conversation.ConversationEntity):
             result.async_set_error(intent.IntentResponseErrorCode.UNKNOWN,
                                    "Не удалось подтвердить выполнение команды. Проверьте состояние устройства.")
         else:
+            chat_log.async_add_assistant_content_without_tools(
+                conversation.AssistantContent(agent_id=user_input.agent_id, content=answer)
+            )
             result.async_set_speech(answer)
         return conversation.ConversationResult(response=result, conversation_id=chat_log.conversation_id)

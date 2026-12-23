@@ -15,6 +15,35 @@ from demo_test import ROOT, EXAMPLE, house
 
 sys.path.insert(0, str(ROOT / "addon/service"))
 from engine import Engine, prepare_graphs
+from server import Server
+from wyoming.event import Event, async_read_event, async_write_event
+
+
+async def exchange(port, events):
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        for event in events:
+            await async_write_event(event, writer)
+        audio = bytearray()
+        while True:
+            result = await asyncio.wait_for(async_read_event(reader), 100)
+            if result is None:
+                raise RuntimeError("Обрыв соединения")
+            if result.type == "error":
+                raise ValueError(result.data["text"])
+            if result.type == "audio-start":
+                if result.data["rate"] != 24000:
+                    raise RuntimeError("Неожиданная частота TTS")
+            elif result.type == "audio-chunk":
+                audio.extend(result.payload)
+            elif result.type == "audio-stop":
+                return bytes(audio)
+            else:
+                return result.data["text"]
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
 
 
 async def run(args):
@@ -32,26 +61,48 @@ async def run(args):
         token.write_text("virtual-house")
         token.chmod(0o600)
         engine = Engine(args.binary.resolve(), path, path, options)
+        options["voice"] = "male"
+        service = Server(engine, "test-only")
+        listener = await asyncio.start_server(service.serve, "127.0.0.1", 0)
+        port = listener.sockets[0].getsockname()[1]
         timings = {}
-        async def measured(stage, data, voice):
+
+        async def measured(stage, events):
             start = time.monotonic()
-            result = await engine.run(stage, data, voice)
+            result = await exchange(port, events)
             timings.setdefault(stage, []).append(round((time.monotonic()-start)*1000))
             return result
-        for index in range(args.repeat):
-            simulation.switch("lake_house")
-            voice = ["voice_1", "voice_2"][index % 2]
-            text = await measured("asr", pcm, voice)
-            answer = await measured("function_calling", text, voice)
-            state = simulation.call(house.READ_TOOL, {"name": "Свет на кухне"})["result"]
-            if "state: 'off'" not in state:
-                raise RuntimeError(f"Лампа не отреагировала: {text.decode()} / {answer.decode()}")
-            audio = await measured("tts", answer, voice)
-            if not any(audio) or len(audio) % 2:
-                raise RuntimeError("Пустой ответ TTS")
-            print(json.dumps({"turn": index+1, "request": text.decode(), "answer": answer.decode(),
-                              "voice": voice, "audio_s": round(len(audio)/48000, 2),
-                              "stage_ms": {k: v[-1] for k, v in timings.items()}}, ensure_ascii=False), flush=True)
+
+        async with listener:
+            if args.reconnect:
+                healthy = options["mcp_url"]
+                options["mcp_url"] = healthy + "/unavailable"
+                try:
+                    await exchange(port, [Event("gigaedge-command", {"key": "test-only", "text": "выключи свет"})])
+                except ValueError:
+                    print("Недоступный MCP вернул ошибку", flush=True)
+                else:
+                    raise RuntimeError("Ожидалась ошибка MCP")
+                finally:
+                    options["mcp_url"] = healthy
+            fmt = dict(rate=16000, width=2, channels=1)
+            for index in range(args.repeat):
+                simulation.switch("lake_house")
+                voice = ["voice_1", "voice_2"][index % 2]
+                frames = [Event("transcribe"), Event("audio-start", fmt)]
+                frames.extend(Event("audio-chunk", fmt, pcm[pos:pos+1600]) for pos in range(0, len(pcm), 1600))
+                frames.append(Event("audio-stop"))
+                text = await measured("asr", frames)
+                answer = await measured("function_calling", [Event("gigaedge-command", {"key": "test-only", "text": text})])
+                state = simulation.call(house.READ_TOOL, {"name": "Свет на кухне"})["result"]
+                if "state: 'off'" not in state:
+                    raise RuntimeError(f"Лампа не отреагировала: {text} / {answer}")
+                audio = await measured("tts", [Event("synthesize", {"text": answer, "voice": {"name": voice}})])
+                if not any(audio) or len(audio) % 2:
+                    raise RuntimeError("Пустой ответ TTS")
+                print(json.dumps({"turn": index+1, "request": text, "answer": answer,
+                                  "voice": voice, "audio_s": round(len(audio)/48000, 2),
+                                  "stage_ms": {k: v[-1] for k, v in timings.items()}}, ensure_ascii=False), flush=True)
         print(json.dumps({"median_ms": {k: statistics.median(v) for k, v in timings.items()}}))
         server.shutdown()
 
@@ -60,5 +111,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / ".local/worker/gigaedge_worker")
     parser.add_argument("--repeat", type=int, default=2)
+    parser.add_argument("--reconnect", action="store_true")
     parser.add_argument("wav", type=Path)
     asyncio.run(run(parser.parse_args()))
