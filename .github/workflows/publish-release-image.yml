@@ -1,0 +1,56 @@
+name: Publish tested release image
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Версия опубликованного релиза без префикса v
+        required: true
+        type: string
+      sha256:
+        description: SHA-256 проверенного Docker-архива из релиза
+        required: true
+        type: string
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ inputs.version }}
+      CHECKSUM: ${{ inputs.sha256 }}
+    steps:
+      - name: Validate release inputs
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$CHECKSUM" =~ ^[0-9a-f]{64}$ ]]
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: v${{ inputs.version }}
+          persist-credentials: false
+      - name: Verify and load the release archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(sed -n 's/^version: "\(.*\)"$/\1/p' addon/config.yaml)" = "$VERSION"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          test "$(sed -n 's/^image: //p' addon/config.yaml)" = "$image"
+          file="gigaedge-ha-$VERSION-arm64.tar.gz"
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern "$file" --dir "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          printf '%s  %s\n' "$CHECKSUM" "$file" | sha256sum -c -
+          docker load -i "$file"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "gigaedge-ha:$VERSION")" = linux/arm64
+      - name: Test real models offline on ARM64
+        run: ./scripts/check-image.sh "gigaedge-ha:$VERSION"
+      - name: Publish to GHCR
+        env:
+          PACKAGE_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$VERSION"
+          printf '%s' "$PACKAGE_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag "gigaedge-ha:$VERSION" "$image"
+          docker push "$image"
