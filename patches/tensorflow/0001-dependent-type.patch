@@ -1,0 +1,13 @@
+diff --git a/tensorflow/lite/core/model_building.h b/tensorflow/lite/core/model_building.h
+index 66a4b967..6f63d344 100644
+--- a/tensorflow/lite/core/model_building.h
++++ b/tensorflow/lite/core/model_building.h
+@@ -106,7 +106,7 @@ class [[nodiscard]] Buffer {
+ template <TfLiteType kType, class T>
+ void Assign(Buffer b, std::vector<int> shape, const std::vector<T>& data,
+             Quantization quantization) {
+-  using Storage = TfLiteTypeToType<kType>::Type;
++  using Storage = typename TfLiteTypeToType<kType>::Type;
+   std::unique_ptr<Storage[]> buffer_data(new Storage[data.size()]);
+   std::copy(begin(data), end(data), buffer_data.get());
+   Assign(

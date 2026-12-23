@@ -1,0 +1,52 @@
+name: ARM64 image
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+  packages: write
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check release coordinates
+        id: release
+        run: |
+          set -eu
+          version=$(sed -n 's/^version: "\(.*\)"$/\1/p' addon/config.yaml)
+          image=$(sed -n 's/^image: //p' addon/config.yaml)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+            test "$image" = "ghcr.io/${GITHUB_REPOSITORY,,}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: Build ARM64
+        run: |
+          docker buildx build --platform linux/arm64 -f addon/Dockerfile --load \
+            --build-arg VERSION="${{ steps.release.outputs.version }}" -t gigaedge:check .
+      - name: Verify architecture and linked libraries
+        run: |
+          docker run --rm --entrypoint sh gigaedge:check -ec '
+            test "$(uname -m)" = aarch64
+            ldd /opt/bin/gigaedge_worker >/tmp/libs
+            cat /tmp/libs
+            ! grep -q "not found" /tmp/libs
+            python -c "import wyoming,yaml"
+            /opt/bin/gigaedge_worker || test "$?" -eq 2'
+      - name: Publish versioned image
+        if: github.ref_type == 'tag'
+        env:
+          PACKAGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.release.outputs.image }}:${{ steps.release.outputs.version }}
+        run: |
+          printf '%s' "$PACKAGE_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag gigaedge:check "$TAG"
+          docker push "$TAG"

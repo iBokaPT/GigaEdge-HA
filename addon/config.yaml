@@ -1,0 +1,24 @@
+name: Гига Ёж
+slug: gigaedge
+description: Локальное голосовое управление на русском языке для HA Assist
+version: "0.1.0"
+stage: experimental
+arch: [aarch64]
+homeassistant: "2026.9.0"
+image: registry.invalid/gigaedge-ha
+startup: application
+boot: manual
+tmpfs: true
+map:
+  - type: app_config
+    read_only: false
+options:
+  mcp_url: "http://homeassistant:8123/api/mcp/assist"
+  voice: male
+  current_room: ""
+  diagnostics: false
+schema:
+  mcp_url: url
+  voice: list(male|female)
+  current_room: str?
+  diagnostics: bool

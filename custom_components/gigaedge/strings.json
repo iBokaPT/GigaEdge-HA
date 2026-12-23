@@ -1,0 +1,13 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect GigaEdge",
+        "description": "Use the app hostname and the pairing key from its private configuration directory.",
+        "data": {"host": "Host", "port": "Port", "agent_key": "Pairing key"}
+      }
+    },
+    "error": {"cannot_connect": "Could not connect", "invalid_auth": "Invalid pairing key"},
+    "abort": {"already_configured": "This assistant is already configured"}
+  }
+}

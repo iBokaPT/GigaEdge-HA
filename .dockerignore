@@ -1,0 +1,15 @@
+**
+!scripts/
+!scripts/checkout.sh
+!scripts/models.py
+!locks/
+!locks/**
+!addon/
+!addon/Dockerfile
+!addon/native/
+!addon/native/**
+!addon/service/
+!addon/service/*.py
+!addon/requirements.txt
+!patches/
+!patches/**

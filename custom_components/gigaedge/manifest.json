@@ -1,0 +1,11 @@
+{
+  "domain": "gigaedge",
+  "name": "Гига Ёж",
+  "version": "0.1.0",
+  "config_flow": true,
+  "dependencies": ["conversation", "wyoming"],
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "codeowners": [],
+  "documentation": "https://github.com/salute-developers/giga-edge-sdk/tree/main/example/offline_assistant"
+}
