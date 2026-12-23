@@ -50,14 +50,18 @@ OPENSSL_DIR="$PWD/.local/src/giga-edge-sdk/build_macos_x64/install" OPENSSL_STAT
 
 ## Образ ARM64
 
+На Intel iMac без Docker Desktop из корня проекта запустите `./scripts/build-arm64-imac.sh`. Скрипт проверяет архив Lima 1.2.2, запускает выделенную Ubuntu x86_64, собирает образ, испытывает его без сети контейнера и переносит Docker-архив в .local. ВМ использует два vCPU, 5 ГиБ RAM и разреженный диск до 40 ГиБ. Общие каталоги хоста и переадресация SSH-агента отключены. Образ Ubuntu закреплён по дате и SHA-256 в docs/lima-imac.yaml. После завершения ВМ можно остановить командой `LIMA_HOME="$PWD/.local/lima" .local/lima-bin/bin/limactl stop build`.
+
 Сборка использует Docker Buildx на внешней машине Linux x86_64 либо в Linux VM. Рабочий каталог — корень репозитория. Все стадии с командами компиляции исполняются на amd64. Используются aarch64-linux-gnu-g++, toolchain SDK linux_aarch64 и профиль llama.cpp cortex-a55. Для исполнения теста ARM64 на x86_64 требуется binfmt/QEMU.
 
 ```bash
 docker buildx build --platform linux/arm64 -f addon/Dockerfile --load -t gigaedge:check .
 docker image inspect gigaedge:check --format '{{.Os}}/{{.Architecture}}'
 docker run --rm --entrypoint ldd gigaedge:check /opt/bin/gigaedge_worker
-./scripts/check-image.sh gigaedge:check
+./scripts/check-image.sh gigaedge:check 480
 ```
+
+Второй аргумент check-image.sh задаёт тайм-аут одного этапа в тесте. Под эмуляцией QEMU используется 480 с. Без аргумента проверяется штатное ограничение в 90 с. Сервис, который запускает Supervisor, всегда использует 90 с. При переносе готового образа на другой тестовый компьютер скопируйте .local/gigaedge-ha-0.1.0-arm64.tar.gz и сравните SHA-256 с журналом сборки. Команда `docker load -i gigaedge-ha-0.1.0-arm64.tar.gz` восстановит тег gigaedge-ha:0.1.0. Для Green используется публикация образа в GHCR и штатная установка через Supervisor.
 
 Версии зависимостей SDK определяет tools/scripts/download_dependencies.sh в закреплённом коммите. Снимок Debian и digest базового образа указаны в Dockerfile. Python-библиотеки перечислены в addon/requirements.txt. CI проверяет ELF и загрузку бинарника под эмуляцией перед публикацией по тегу. Успех этих проверок требует отдельного прогона на Green для подтверждения совместимости.
 

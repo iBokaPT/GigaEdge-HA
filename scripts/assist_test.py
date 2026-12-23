@@ -22,14 +22,14 @@ from server import Server
 from wyoming.event import Event, async_read_event, async_write_event
 
 
-async def exchange(port, events):
+async def exchange(port, events, timeout):
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
     try:
         for event in events:
             await async_write_event(event, writer)
         audio = bytearray()
         while True:
-            result = await asyncio.wait_for(async_read_event(reader), 100)
+            result = await asyncio.wait_for(async_read_event(reader), timeout)
             if result is None:
                 raise RuntimeError("Обрыв соединения")
             if result.type == "error":
@@ -63,16 +63,19 @@ async def run(args):
         token = path / "mcp_token"
         token.write_text("virtual-house")
         token.chmod(0o600)
-        engine = Engine(args.binary.resolve(), path, path, options)
+        engine = Engine(args.binary.resolve(), path, path, options, stage_timeout=args.stage_timeout)
         options["voice"] = "male"
         service = Server(engine, "test-only")
         listener = await asyncio.start_server(service.serve, "127.0.0.1", 0)
         port = listener.sockets[0].getsockname()[1]
         timings = {}
 
+        async def request(events):
+            return await exchange(port, events, args.stage_timeout + 10)
+
         async def measured(stage, events):
             start = time.monotonic()
-            result = await exchange(port, events)
+            result = await request(events)
             timings.setdefault(stage, []).append(round((time.monotonic()-start)*1000))
             return result
 
@@ -85,7 +88,7 @@ async def run(args):
                     raise RuntimeError("Конвейер клиентов HA Core не выключил виртуальную лампу")
             if pcm is None:
                 # The container test needs no microphone or external speech fixture.
-                spoken = await exchange(port, [Event("synthesize", {
+                spoken = await request([Event("synthesize", {
                     "text": "Выключи свет на кухне.", "voice": {"name": "voice_1"}})])
                 source = array("h", spoken)
                 # 24 kHz to 16 kHz with linear interpolation at half-sample positions.
@@ -97,7 +100,7 @@ async def run(args):
                 healthy = options["mcp_url"]
                 options["mcp_url"] = healthy + "/unavailable"
                 try:
-                    await exchange(port, [Event("gigaedge-command", {"key": "test-only", "text": "выключи свет"})])
+                    await request([Event("gigaedge-command", {"key": "test-only", "text": "выключи свет"})])
                 except ValueError:
                     print("Недоступный MCP вернул ошибку", flush=True)
                 else:
@@ -110,7 +113,7 @@ async def run(args):
                     return {(d["room"], d["name"]): next(p["value"] for p in d["parameters"] if p["name"] == "on_off")
                             for d in simulation.scene()["devices"] if d["domain"] == "light"}
                 before = lights()
-                answer = await exchange(port, [Event("gigaedge-command", {"key": "test-only", "text": "Выключи свет."})])
+                answer = await request([Event("gigaedge-command", {"key": "test-only", "text": "Выключи свет."})])
                 after = lights()
                 changed = [key for key, initial in before.items() if after[key] != initial]
                 if ("Кухня", "Свет на кухне") not in changed or any(room != "Кухня" for room, _ in changed):
@@ -147,6 +150,7 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, default=ROOT / ".local/worker/gigaedge_worker")
     parser.add_argument("--repeat", type=int, default=2)
     parser.add_argument("--reconnect", action="store_true")
+    parser.add_argument("--stage-timeout", type=int, default=90, help="Лимит этапа в тесте (секунды)")
     parser.add_argument("--check-room", action="store_true", help="Проверить команду без названия комнаты")
     parser.add_argument("--ha-python", type=Path, help="Дополнительно выполнить цикл штатными клиентами HA Core")
     parser.add_argument("--models", type=Path, default=EXAMPLE / "model")
@@ -154,6 +158,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("--repeat must be positive")
+    if args.stage_timeout < 1:
+        parser.error("--stage-timeout must be positive")
     if args.ha_python and not args.wav:
         parser.error("--ha-python requires a command WAV")
     logging.basicConfig(level=logging.INFO, format="%(message)s")

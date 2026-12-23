@@ -42,7 +42,7 @@ jobs:
             python -c "import wyoming,yaml"
             /opt/bin/gigaedge_worker || test "$?" -eq 2'
       - name: Run offline voice round trip in virtual house
-        run: ./scripts/check-image.sh gigaedge:check
+        run: ./scripts/check-image.sh gigaedge:check 480
       - name: Publish versioned image
         if: github.ref_type == 'tag'
         env:

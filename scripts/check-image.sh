@@ -11,4 +11,5 @@ docker run --rm --platform linux/arm64 --network none \
   -v "$root/scripts:/check/scripts:ro" \
   -v "$house:/check/.local/src/giga-edge-sdk/example/offline_assistant/virtual_house:ro" \
   -e PYTHONPATH=/opt/service:/opt/pylibs --entrypoint python "${1:-gigaedge:check}" \
-  /check/scripts/assist_test.py --binary /opt/bin/gigaedge_worker --models /opt/models --repeat 2 --reconnect
+  /check/scripts/assist_test.py --binary /opt/bin/gigaedge_worker --models /opt/models --repeat 2 --reconnect \
+  --stage-timeout "${2:-90}"

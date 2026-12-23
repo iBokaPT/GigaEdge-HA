@@ -1,0 +1,28 @@
+vmType: vz
+arch: x86_64
+cpus: 2
+memory: 5GiB
+disk: 40GiB
+images:
+  - location: https://cloud-images.ubuntu.com/releases/noble/release-20251026/ubuntu-24.04-server-cloudimg-amd64.img
+    arch: x86_64
+    digest: sha256:85743244cc8f2f47384480c81dbb677585d20ed693127667dbfb116f1682f793
+mounts: []
+ssh:
+  loadDotSSHPubKeys: false
+  forwardAgent: false
+containerd:
+  system: false
+  user: false
+portForwards:
+  - guestPortRange: [1, 65535]
+    ignore: true
+provision:
+  - mode: system
+    script: |
+      #!/bin/sh
+      set -eu
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update -qq
+      apt-get install -y --no-install-recommends docker.io docker-buildx qemu-user-static binfmt-support
+      systemctl enable --now docker

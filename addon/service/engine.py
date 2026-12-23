@@ -77,11 +77,12 @@ async def watch_memory(pid, metrics):
 
 
 class Engine:
-    def __init__(self, binary, graphs, secrets, options):
+    def __init__(self, binary, graphs, secrets, options, *, stage_timeout=90):
         self.binary = binary
         self.graphs = graphs
         self.secrets = secrets
         self.options = options
+        self.stage_timeout = stage_timeout
         self.lock = asyncio.Lock()
 
     async def run(self, stage, data, voice):
@@ -105,7 +106,7 @@ class Engine:
                 communication = asyncio.create_task(process.communicate(data))
                 monitor = asyncio.create_task(watch_memory(process.pid, metrics))
                 try:
-                    finished, _ = await asyncio.wait((monitor, communication), timeout=90,
+                    finished, _ = await asyncio.wait((monitor, communication), timeout=self.stage_timeout,
                                                      return_when=asyncio.FIRST_COMPLETED)
                     if not finished:
                         raise asyncio.TimeoutError
