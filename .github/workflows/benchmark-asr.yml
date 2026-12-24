@@ -1,0 +1,20 @@
+name: Benchmark GigaAM on ARM64
+on:
+  workflow_dispatch:
+  push:
+    branches: [bench/asr-arm64]
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Compare ONNX settings with real models
+        run: |
+          test "$(uname -m)" = aarch64
+          lscpu | head -25
+          image=ghcr.io/ibokapt/gigaedge-ha@sha256:50b1eb62ab9c3536b0975bd45ba813f3a4a9599c132daa8cab96b5b0807add57
+          docker run --rm --network none -e OMP_NUM_THREADS=2 -e PYTHONPATH=/opt/service:/opt/pylibs \
+            -v "$PWD/scripts/benchmark_asr.py:/bench.py:ro" --entrypoint python "$image" /bench.py
