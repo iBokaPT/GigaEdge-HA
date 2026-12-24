@@ -1,4 +1,4 @@
-// One request per process. Model memory returns to the OS between Assist stages.
+// ASR can serve multiple recordings. Other stages exit after one request.
 #include "giga_edge/lib/model_layout/model_layout.h"
 #include "giga_edge/lib/runtime_manager/runtime_manager.h"
 #include "giga_edge/modules/assistant_core/contracts/types.h"
@@ -11,6 +11,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cstdint>
+#include <limits>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -27,28 +29,66 @@ std::string Setting(const char* key) {
   return value;
 }
 
-void Recognize(Runtime& runtime, const std::string& data, std::ostream& out, std::atomic<bool>& done) {
-  if (data.empty() || data.size() % 2 || data.size() > 32000 * 30)
-    throw std::runtime_error("expected up to 30 seconds of PCM16");
-  const int count = static_cast<int>((data.size() + 1599) / 1600);
-  runtime.Subscribe<std::string>({}, "text", [&, count](const auto& text, const std::any& id) {
-    if (std::any_cast<int>(id) == count) {
-      out << text;
-      done.store(true);
-    }
-  });
-  for (int tick = 1; tick <= count; ++tick) {
-    size_t start = (tick - 1) * 1600;
-    std::vector<float> audio(800, 0.0F);
-    for (size_t offset = 0; offset < 1600 && start + offset < data.size(); offset += 2) {
-      const auto* p = reinterpret_cast<const unsigned char*>(data.data() + start + offset);
-      audio[offset / 2] = static_cast<int16_t>(p[0] | (p[1] << 8)) / 32768.0F;
-    }
-    runtime.Push({}, "audio", std::move(audio), tick);
-    runtime.Push({}, "need_reset", tick == 1, tick);
-    runtime.Push({}, "is_eou", tick == count, tick);
+class Recognizer {
+ public:
+  explicit Recognizer(Runtime& runtime) : runtime_(runtime) {
+    runtime_.Subscribe<std::string>({}, "text", [this](const auto& text, const std::any& id) {
+      if (std::any_cast<int>(id) == last_tick_.load()) {
+        result_ = text;
+        done_.store(true);
+      }
+    });
   }
-  while (!done.load()) std::this_thread::sleep_for(5ms);
+
+  std::string Run(const std::string& data) {
+    if (data.empty() || data.size() % 2 || data.size() > 32000 * 30)
+      throw std::runtime_error("expected up to 30 seconds of PCM16");
+    const int count = static_cast<int>((data.size() + 1599) / 1600);
+    if (tick_ > std::numeric_limits<int>::max() - count) tick_ = 0;
+    done_.store(false);
+    last_tick_.store(tick_ + count);
+    for (int i = 0; i < count; ++i) {
+      ++tick_;
+      size_t start = i * 1600;
+      std::vector<float> audio(800, 0.0F);
+      for (size_t offset = 0; offset < 1600 && start + offset < data.size(); offset += 2) {
+        const auto* p = reinterpret_cast<const unsigned char*>(data.data() + start + offset);
+        audio[offset / 2] = static_cast<int16_t>(p[0] | (p[1] << 8)) / 32768.0F;
+      }
+      runtime_.Push({}, "audio", std::move(audio), tick_);
+      runtime_.Push({}, "need_reset", i == 0, tick_);
+      runtime_.Push({}, "is_eou", i + 1 == count, tick_);
+    }
+    while (!done_.load()) std::this_thread::sleep_for(2ms);
+    return result_;
+  }
+
+ private:
+  Runtime& runtime_;
+  int tick_ = 0;
+  std::atomic<int> last_tick_{0};
+  std::atomic<bool> done_{false};
+  std::string result_;
+};
+
+// Internal pipe on supported little-endian hosts: uint32 length then payload.
+void ServeAsr(Runtime& runtime) {
+  Recognizer recognizer(runtime);
+  for (;;) {
+    uint32_t size = 0;
+    if (!std::cin.read(reinterpret_cast<char*>(&size), sizeof(size))) {
+      if (std::cin.eof() && std::cin.gcount() == 0) return;
+      throw std::runtime_error("incomplete ASR frame");
+    }
+    if (!size || size % 2 || size > 960000) throw std::runtime_error("invalid ASR frame");
+    std::string audio(size, '\0');
+    if (!std::cin.read(audio.data(), size)) throw std::runtime_error("incomplete ASR audio");
+    auto answer = recognizer.Run(audio);
+    size = static_cast<uint32_t>(answer.size());
+    std::cout.write(reinterpret_cast<const char*>(&size), sizeof(size));
+    std::cout.write(answer.data(), size).flush();
+    if (!std::cout) throw std::runtime_error("ASR output pipe closed");
+  }
 }
 
 void Synthesize(Runtime& runtime, const std::string& text, const std::string& voice,
@@ -107,18 +147,24 @@ void Converse(RuntimeManager& manager, const std::string& query, const std::stri
 } // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 5) return 2;
+  const bool resident = argc == 3 && std::string(argv[1]) == "asr-server";
+  if (!resident && argc != 5) return 2;
   try {
-    const std::string stage = argv[1], voice = argv[3];
-    std::string data{std::istreambuf_iterator<char>(std::cin), {}};
-    std::ofstream out(argv[4], std::ios::binary);
-    out.exceptions(std::ios::badbit | std::ios::failbit);
+    const std::string stage = argv[1];
     std::atomic<bool> done{false};
     EnsureNodesRegistered();
     auto layout = ReadModelLayout(argv[2]);
     RuntimeManager manager(layout.core, layout.parts);
     auto runtime = manager.Model();
-    if (stage == "asr") Recognize(*runtime, data, out, done);
+    if (resident) {
+      ServeAsr(*runtime);
+      return 0;
+    }
+    const std::string voice = argv[3];
+    std::string data{std::istreambuf_iterator<char>(std::cin), {}};
+    std::ofstream out(argv[4], std::ios::binary);
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    if (stage == "asr") out << Recognizer(*runtime).Run(data);
     else if (stage == "tts") Synthesize(*runtime, data, voice, out, done);
     else if (stage == "function_calling") Converse(manager, data, voice == "voice_1" ? "female" : "male", out, done);
     else return 2;

@@ -38,7 +38,7 @@ COPY addon/requirements.txt .
 RUN pip install --no-cache-dir --no-compile --no-deps --only-binary=:all: --platform manylinux2014_aarch64 \
       --python-version 3.11 --implementation cp --abi cp311 --target /pylibs -r requirements.txt
 FROM ${BASE}
-ARG VERSION=0.1.1
+ARG VERSION=0.1.2
 LABEL io.hass.type="addon" io.hass.arch="aarch64" io.hass.version="${VERSION}" io.hass.name="Гига Ёж"
 ENV PYTHONPATH=/opt/pylibs PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY --from=build /pylibs /opt/pylibs

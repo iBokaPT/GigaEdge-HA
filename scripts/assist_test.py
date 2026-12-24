@@ -1,5 +1,6 @@
 """Measure isolated SDK stages and check their effects in the official virtual house."""
 import argparse
+from contextlib import AsyncExitStack
 from array import array
 import asyncio
 import json
@@ -79,7 +80,8 @@ async def run(args):
             timings.setdefault(stage, []).append(round((time.monotonic()-start)*1000))
             return result
 
-        async with listener:
+        async with listener, AsyncExitStack() as cleanup:
+            cleanup.push_async_callback(engine.asr.close)
             if args.ha_python:
                 test = await asyncio.create_subprocess_exec(args.ha_python, ROOT / "tests/ha_core_check.py",
                                                            "--virtual-port", str(port), "--wav", str(args.wav))

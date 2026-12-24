@@ -149,8 +149,11 @@ async def main():
         service = Server(Engine("/opt/bin/gigaedge_worker", graphs, private, options), secret(pairing))
         server = await asyncio.start_server(service.serve, "0.0.0.0", 10350, limit=16384)
         logging.info("Гига Ёж готов принимать соединения на порту 10350")
-        async with server:
-            await server.serve_forever()
+        try:
+            async with server:
+                await server.serve_forever()
+        finally:
+            await service.engine.asr.close()
 
 
 if __name__ == "__main__":
