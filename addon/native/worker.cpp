@@ -1,4 +1,4 @@
-// ASR can serve multiple recordings. Other stages exit after one request.
+// Resident speech workers use length-prefixed messages on private pipes.
 #include "giga_edge/lib/model_layout/model_layout.h"
 #include "giga_edge/lib/runtime_manager/runtime_manager.h"
 #include "giga_edge/modules/assistant_core/contracts/types.h"
@@ -11,6 +11,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <condition_variable>
+#include <mutex>
 #include <cstdint>
 #include <limits>
 #include <fstream>
@@ -71,39 +73,91 @@ class Recognizer {
   std::string result_;
 };
 
-// Internal pipe on supported little-endian hosts: uint32 length then payload.
-void ServeAsr(Runtime& runtime) {
-  Recognizer recognizer(runtime);
-  for (;;) {
-    uint32_t size = 0;
-    if (!std::cin.read(reinterpret_cast<char*>(&size), sizeof(size))) {
-      if (std::cin.eof() && std::cin.gcount() == 0) return;
-      throw std::runtime_error("incomplete ASR frame");
-    }
-    if (!size || size % 2 || size > 960000) throw std::runtime_error("invalid ASR frame");
-    std::string audio(size, '\0');
-    if (!std::cin.read(audio.data(), size)) throw std::runtime_error("incomplete ASR audio");
-    auto answer = recognizer.Run(audio);
-    size = static_cast<uint32_t>(answer.size());
-    std::cout.write(reinterpret_cast<const char*>(&size), sizeof(size));
-    std::cout.write(answer.data(), size).flush();
-    if (!std::cout) throw std::runtime_error("ASR output pipe closed");
+// The private pipe uses uint32 little-endian lengths on supported hosts.
+bool ReadFrame(std::string& data, uint32_t limit) {
+  uint32_t size = 0;
+  if (!std::cin.read(reinterpret_cast<char*>(&size), sizeof(size))) {
+    if (std::cin.eof() && std::cin.gcount() == 0) return false;
+    throw std::runtime_error("incomplete frame");
   }
+  if (!size || size > limit) throw std::runtime_error("invalid frame size");
+  data.resize(size);
+  if (!std::cin.read(data.data(), size)) throw std::runtime_error("incomplete frame payload");
+  return true;
 }
 
-void Synthesize(Runtime& runtime, const std::string& text, const std::string& voice,
-                std::ostream& out, std::atomic<bool>& done) {
-  runtime.Subscribe<SynthesizedAudio>({}, "audio", [&](const auto& audio, const std::any&) {
-    for (const float sample : audio.samples) {
-      const auto pcm = static_cast<int16_t>(std::clamp(sample, -1.0F, 1.0F) * 32767);
-      out.write(reinterpret_cast<const char*>(&pcm), sizeof(pcm));
+void WriteFrame(const std::string& data) {
+  const auto size = static_cast<uint32_t>(data.size());
+  std::cout.write(reinterpret_cast<const char*>(&size), sizeof(size));
+  std::cout.write(data.data(), size).flush();
+  if (!std::cout) throw std::runtime_error("output pipe closed");
+}
+
+void ServeAsr(Runtime& runtime) {
+  Recognizer recognizer(runtime);
+  std::string audio;
+  while (ReadFrame(audio, 960000)) WriteFrame(recognizer.Run(audio));
+}
+
+class Synthesizer {
+ public:
+  explicit Synthesizer(Runtime& runtime) : runtime_(runtime) {
+    subscription_ = runtime_.Subscribe<SynthesizedAudio>({}, "audio", [this](const auto& audio, const std::any&) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (audio.samples.size() > (16000000 - pcm_.size()) / sizeof(int16_t)) {
+        oversized_ = true;
+      } else {
+        for (const float sample : audio.samples) {
+          const auto value = static_cast<int16_t>(std::clamp(sample, -1.0F, 1.0F) * 32767);
+          pcm_.append(reinterpret_cast<const char*>(&value), sizeof(value));
+        }
+      }
+      last_ = audio.is_last;
+      ready_ = true;
+      received_.notify_one();
+    });
+  }
+
+  ~Synthesizer() { runtime_.Unsubscribe(subscription_); }
+
+  std::string Run(const std::string& text, const std::string& voice) {
+    if (text.empty()) throw std::runtime_error("empty synthesis request");
+    pcm_.clear();
+    bool first = true;
+    for (;;) {
+      if (tick_ == std::numeric_limits<int>::max()) tick_ = 0;
+      ++tick_;
+      runtime_.Push<std::string>({}, "text", first ? text : "", tick_);
+      runtime_.Push({}, "voice", voice, tick_);
+      first = false;
+      std::unique_lock<std::mutex> lock(mutex_);
+      received_.wait(lock, [this] { return ready_; });
+      ready_ = false;
+      if (oversized_) throw std::runtime_error("synthesis output too large");
+      if (last_) return std::move(pcm_);
+      lock.unlock();
+      std::this_thread::sleep_for(20ms);
     }
-    if (audio.is_last) done.store(true);
-  });
-  for (int tick = 1; !done.load(); ++tick) {
-    runtime.Push<std::string>({}, "text", tick == 1 ? text : "", tick);
-    runtime.Push({}, "voice", voice, tick);
-    std::this_thread::sleep_for(20ms);
+  }
+
+ private:
+  Runtime& runtime_;
+  NodeSubscriptionId subscription_;
+  int tick_ = 0;
+  std::mutex mutex_;
+  std::condition_variable received_;
+  bool ready_ = false;
+  bool last_ = false;
+  bool oversized_ = false;
+  std::string pcm_;
+};
+
+void ServeTts(Runtime& runtime) {
+  Synthesizer synth(runtime);
+  std::string payload;
+  while (ReadFrame(payload, 16385)) {
+    if (payload[0] != 1 && payload[0] != 2) throw std::runtime_error("unknown voice");
+    WriteFrame(synth.Run(payload.substr(1), payload[0] == 1 ? "voice_1" : "voice_2"));
   }
 }
 
@@ -147,7 +201,7 @@ void Converse(RuntimeManager& manager, const std::string& query, const std::stri
 } // namespace
 
 int main(int argc, char** argv) {
-  const bool resident = argc == 3 && std::string(argv[1]) == "asr-server";
+  const bool resident = argc == 3 && (std::string(argv[1]) == "asr-server" || std::string(argv[1]) == "tts-server");
   if (!resident && argc != 5) return 2;
   try {
     const std::string stage = argv[1];
@@ -157,7 +211,8 @@ int main(int argc, char** argv) {
     RuntimeManager manager(layout.core, layout.parts);
     auto runtime = manager.Model();
     if (resident) {
-      ServeAsr(*runtime);
+      if (stage == "asr-server") ServeAsr(*runtime);
+      else ServeTts(*runtime);
       return 0;
     }
     const std::string voice = argv[3];
@@ -165,7 +220,7 @@ int main(int argc, char** argv) {
     std::ofstream out(argv[4], std::ios::binary);
     out.exceptions(std::ios::badbit | std::ios::failbit);
     if (stage == "asr") out << Recognizer(*runtime).Run(data);
-    else if (stage == "tts") Synthesize(*runtime, data, voice, out, done);
+    else if (stage == "tts") out << Synthesizer(*runtime).Run(data, voice);
     else if (stage == "function_calling") Converse(manager, data, voice == "voice_1" ? "female" : "male", out, done);
     else return 2;
     out.flush();

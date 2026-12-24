@@ -83,7 +83,7 @@ async def benchmark(folder):
         assert (await time_asr(resident, inputs[0]))[0] == first_text
         print("Memory monitor evicted the idle worker; low-memory startup refused; ASR recovered.", flush=True)
     finally:
-        await resident.asr.close()
+        await resident.close()
 
 
 if __name__ == "__main__":

@@ -77,10 +77,12 @@ def available_kib():
     return mem_kib(Path("/proc/meminfo"), "MemAvailable")
 
 
-class ResidentAsr:
+class ResidentSpeechWorker:
     """One private worker, serialized by Engine.lock. Monitor it even between calls."""
 
-    def __init__(self):
+    def __init__(self, stage, max_output):
+        self.stage = stage
+        self.max_output = max_output
         self.process = None
         self.monitor = None
         self.busy = False
@@ -111,7 +113,8 @@ class ResidentAsr:
             reserve = ACTIVE_RESERVE_KIB if self.busy else IDLE_RESERVE_KIB
             if (available is not None and available < reserve) or rss > MAX_WORKER_KIB:
                 self.pressure = True
-                logging.info("GigaAM: выгрузка по памяти, available_kib=%s rss_kib=%d", available, rss)
+                logging.info("stage=%s выгрузка по памяти, available_kib=%s rss_kib=%d",
+                             self.stage, available, rss)
                 try:
                     process.kill()
                 except ProcessLookupError:
@@ -120,7 +123,7 @@ class ResidentAsr:
                 return
             await asyncio.sleep(0.2 if self.busy else 0.5)
 
-    async def recognize(self, binary, graph, env, data, timeout, diagnostics):
+    async def run(self, binary, graph, env, data, timeout, diagnostics):
         start = time.monotonic()
         self.busy = True
         self.peak_kib = 0
@@ -129,21 +132,24 @@ class ResidentAsr:
         try:
             available = available_kib()
             if available is not None and available < ACTIVE_RESERVE_KIB:
-                raise ValueError("Недостаточно свободной памяти для распознавания.")
+                raise ValueError("Недостаточно свободной памяти для речевой модели.")
             if not reused:
                 await self.close()
                 self.pressure = False
                 self.process = await asyncio.create_subprocess_exec(
-                    binary, "asr-server", graph, env=env, stdin=asyncio.subprocess.PIPE,
-                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+                    binary, self.stage + "-server", graph, env=env, stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                    limit=self.max_output + 4)
                 self.monitor = asyncio.create_task(self._watch(self.process))
 
             async def exchange():
                 self.process.stdin.write(len(data).to_bytes(4, "little") + data)
                 await self.process.stdin.drain()
                 size = int.from_bytes(await self.process.stdout.readexactly(4), "little")
-                if size > 65536:
-                    raise ValueError("Слишком длинный ответ ASR.")
+                if size > self.max_output:
+                    raise ValueError("Слишком длинный ответ речевой модели.")
+                if self.stage == "tts" and (not size or size % 2):
+                    raise ValueError("Модель вернула некорректный PCM16.")
                 return await self.process.stdout.readexactly(size)
 
             result = await asyncio.wait_for(exchange(), timeout)
@@ -152,26 +158,27 @@ class ResidentAsr:
             success = True
             return result
         except (asyncio.IncompleteReadError, ConnectionError) as error:
-            reason = "Недостаточно свободной памяти." if self.pressure else "Процесс GigaAM остановлен."
+            reason = "Недостаточно свободной памяти." if self.pressure else f"Процесс {self.stage} остановлен."
             raise ValueError(reason) from error
         finally:
             self.busy = False
             if diagnostics:
-                logging.info("stage=asr wall_ms=%d peak_rss_kib=%s reused=%s success=%s",
-                             (time.monotonic()-start)*1000, self.peak_kib or "n/a", reused, success)
+                logging.info("stage=%s wall_ms=%d peak_rss_kib=%s reused=%s success=%s",
+                             self.stage, (time.monotonic()-start)*1000, self.peak_kib or "n/a", reused, success)
             if not success:
                 await self.close()
 
 
-async def watch_memory(pid, metrics, resident):
+async def watch_memory(pid, metrics, workers):
     while True:
         available = available_kib()
         rss = mem_kib(Path(f"/proc/{pid}/status"), "VmRSS")
         if rss is not None:
             metrics["peak_kib"] = max(metrics["peak_kib"] or 0, rss)
-        if available is not None and available < IDLE_RESERVE_KIB and resident.process is not None:
-            await resident.close()
-            available = available_kib()
+        for worker in workers:
+            if available is not None and available < IDLE_RESERVE_KIB and worker.process is not None:
+                await worker.close()
+                available = available_kib()
         if (available is not None and available < ACTIVE_RESERVE_KIB) or (rss is not None and rss > MAX_WORKER_KIB):
             raise ValueError("Недостаточно свободной памяти для безопасного продолжения.")
         await asyncio.sleep(0.2)
@@ -185,7 +192,12 @@ class Engine:
         self.options = options
         self.stage_timeout = stage_timeout
         self.lock = asyncio.Lock()
-        self.asr = ResidentAsr()
+        self.asr = ResidentSpeechWorker("asr", 65536)
+        self.tts = ResidentSpeechWorker("tts", 16_000_000)
+
+    async def close(self):
+        await self.tts.close()
+        await self.asr.close()
 
     async def run(self, stage, data, voice):
         if self.lock.locked():
@@ -194,9 +206,14 @@ class Engine:
             env = dict(os.environ, NO_PROXY="*", no_proxy="*", OMP_NUM_THREADS="2")
             env.pop("SUPERVISOR_TOKEN", None)
             env.pop("GIGA_EDGE_HA_TOKEN", None)
-            if stage == "asr" and self.options.get("keep_asr_loaded", True):
-                return await self.asr.recognize(self.binary, self.graphs / stage, env, data,
-                                                self.stage_timeout, self.options["diagnostics"])
+            if stage in ("asr", "tts") and self.options.get(f"keep_{stage}_loaded", True):
+                worker = self.asr if stage == "asr" else self.tts
+                if stage == "tts":
+                    if voice not in ("voice_1", "voice_2"):
+                        raise ValueError("Неизвестный голос")
+                    data = (b"\x01" if voice == "voice_1" else b"\x02") + data
+                return await worker.run(self.binary, self.graphs / stage, env, data,
+                                        self.stage_timeout, self.options["diagnostics"])
             if stage == "function_calling":
                 env["GIGA_EDGE_HA_URL"] = self.options["mcp_url"]
                 env["GIGA_EDGE_HA_TOKEN"] = secret(self.secrets / "mcp_token")
@@ -209,7 +226,7 @@ class Engine:
                     stderr=asyncio.subprocess.DEVNULL)
                 metrics = {"peak_kib": None}
                 communication = asyncio.create_task(process.communicate(data))
-                monitor = asyncio.create_task(watch_memory(process.pid, metrics, self.asr))
+                monitor = asyncio.create_task(watch_memory(process.pid, metrics, (self.tts, self.asr)))
                 try:
                     finished, _ = await asyncio.wait((monitor, communication), timeout=self.stage_timeout,
                                                      return_when=asyncio.FIRST_COMPLETED)

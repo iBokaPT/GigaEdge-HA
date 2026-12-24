@@ -1,7 +1,7 @@
 name: Гига Ёж
 slug: gigaedge
 description: Локальное голосовое управление на русском языке для HA Assist
-version: "0.1.2"
+version: "0.1.3"
 stage: experimental
 arch: [aarch64]
 homeassistant: "2026.9.0"
@@ -17,10 +17,12 @@ options:
   voice: male
   current_room: ""
   keep_asr_loaded: true
+  keep_tts_loaded: true
   diagnostics: false
 schema:
   mcp_url: url
   voice: list(male|female)
   current_room: str?
   keep_asr_loaded: bool
+  keep_tts_loaded: bool
   diagnostics: bool

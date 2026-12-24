@@ -153,7 +153,7 @@ async def main():
             async with server:
                 await server.serve_forever()
         finally:
-            await service.engine.asr.close()
+            await service.engine.close()
 
 
 if __name__ == "__main__":

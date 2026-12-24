@@ -81,7 +81,7 @@ async def run(args):
             return result
 
         async with listener, AsyncExitStack() as cleanup:
-            cleanup.push_async_callback(engine.asr.close)
+            cleanup.push_async_callback(engine.close)
             if args.ha_python:
                 test = await asyncio.create_subprocess_exec(args.ha_python, ROOT / "tests/ha_core_check.py",
                                                            "--virtual-port", str(port), "--wav", str(args.wav))
