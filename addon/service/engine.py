@@ -88,10 +88,8 @@ class ResidentAsr:
         self.peak_kib = 0
 
     async def close(self):
-        if self.monitor is not None:
-            self.monitor.cancel()
-            await asyncio.gather(self.monitor, return_exceptions=True)
-            self.monitor = None
+        # Terminate before the first await: cancellation must never leave a live
+        # model behind after its memory monitor has been cancelled.
         if self.process is not None:
             if self.process.returncode is None:
                 try:
@@ -99,7 +97,11 @@ class ResidentAsr:
                 except ProcessLookupError:
                     pass
             await self.process.wait()
-            self.process = None
+        if self.monitor is not None:
+            self.monitor.cancel()
+            await asyncio.gather(self.monitor, return_exceptions=True)
+            self.monitor = None
+        self.process = None
 
     async def _watch(self, process):
         while process.returncode is None:
