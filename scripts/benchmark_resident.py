@@ -4,6 +4,7 @@ import audioop
 import json
 from pathlib import Path
 import platform
+import signal
 import statistics
 import tempfile
 import time
@@ -68,6 +69,18 @@ async def benchmark(folder):
                 raise AssertionError("Low-memory startup was not refused")
         recovered, _ = await time_asr(resident, inputs[0])
         assert recovered == first_text and resident.asr.process.pid != first_process.pid
+        # An interrupted in-flight request must discard the worker and any partial reply.
+        interrupted = resident.asr.process
+        interrupted.send_signal(signal.SIGSTOP)
+        task = asyncio.create_task(time_asr(resident, inputs[1]))
+        await asyncio.sleep(0.1)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        assert interrupted.returncode is not None and resident.asr.process is None
+        assert (await time_asr(resident, inputs[0]))[0] == first_text
         print("Memory monitor evicted the idle worker; low-memory startup refused; ASR recovered.", flush=True)
     finally:
         await resident.asr.close()
