@@ -1,0 +1,70 @@
+name: Validate and release resident GigaAM on ARM64
+on:
+  push:
+    branches: [ci/package-resident-0.1.2]
+permissions:
+  contents: write
+  packages: write
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      BASE: ghcr.io/ibokapt/gigaedge-ha@sha256:c341e81bd3f93485871aba955569c93e041597e52c6170f7f165fbf56841aab5
+      IMAGE: gigaedge-ha:0.1.2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Load the pinned worker built from release sources
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          lscpu | head -25
+          ctx="$RUNNER_TEMP/context"
+          mkdir -p "$ctx"
+          gh release download v0.1.2 --pattern worker-candidate.gz --dir "$ctx"
+          cd "$ctx"
+          echo '35129c7953a4c88d20598e2c295c845f78f8384e5ee49f21f927cb6911a2f65d  worker-candidate.gz' | sha256sum -c -
+          gzip -dc worker-candidate.gz >gigaedge_worker
+          chmod 755 gigaedge_worker
+          file gigaedge_worker | grep 'ARM aarch64'
+          cp "$GITHUB_WORKSPACE"/addon/service/*.py .
+          docker build --platform linux/arm64 --build-arg BASE="$BASE" -t "$IMAGE" -f - . <<'DOCKER'
+          ARG BASE
+          FROM ${BASE}
+          COPY gigaedge_worker /opt/bin/
+          COPY *.py /opt/service/
+          LABEL io.hass.version="0.1.2"
+          DOCKER
+      - name: Benchmark speed and verify memory eviction, transcript isolation and recovery
+        run: |
+          set -euo pipefail
+          id=$(docker create "$BASE")
+          docker cp "$id:/opt/bin/gigaedge_worker" "$RUNNER_TEMP/cold-worker"
+          docker rm "$id"
+          docker run --rm --network none -e OMP_NUM_THREADS=2 -e PYTHONPATH=/opt/service:/opt/pylibs \
+            -v "$RUNNER_TEMP/cold-worker:/check/cold-worker:ro" -v "$PWD/scripts:/check/scripts:ro" \
+            --entrypoint python "$IMAGE" /check/scripts/benchmark_resident.py
+      - name: Check protocol and full offline pipeline against the virtual house
+        run: |
+          docker run --rm --network none -e PYTHONPATH=/opt/service:/opt/pylibs \
+            -v "$PWD/tests:/tests:ro" --entrypoint python "$IMAGE" /tests/test_service.py
+          ./scripts/check-image.sh "$IMAGE"
+      - name: Publish the tested image and its Docker archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="ghcr.io/${GITHUB_REPOSITORY,,}:0.1.2"
+          docker tag "$IMAGE" "$tag"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$tag"
+          archive="$RUNNER_TEMP/gigaedge-ha-0.1.2-arm64.tar.gz"
+          docker save "$IMAGE" | gzip -1 > "$archive"
+          (cd "$RUNNER_TEMP" && sha256sum gigaedge-ha-0.1.2-arm64.tar.gz > SHA256SUMS)
+          gh release upload v0.1.2 "$archive" "$RUNNER_TEMP/SHA256SUMS" --clobber
+          gh release delete-asset v0.1.2 worker-candidate.gz --yes
+          gh release edit v0.1.2 --draft=false --latest
