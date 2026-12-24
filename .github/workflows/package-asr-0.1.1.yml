@@ -1,0 +1,58 @@
+name: Package tested GigaAM update 0.1.1
+on:
+  push:
+    branches: [ci/package-asr-0.1.1]
+permissions:
+  contents: write
+  packages: write
+jobs:
+  package:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Build ARM64 service update from the verified release
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/package-asr-0.1.1.yml
+          test "$(sed -n 's/^version: "\(.*\)"$/\1/p' addon/config.yaml)" = 0.1.1
+          docker build --platform linux/arm64 -t gigaedge-ha:0.1.1 -f - . <<'DOCKER'
+          FROM ghcr.io/ibokapt/gigaedge-ha@sha256:50b1eb62ab9c3536b0975bd45ba813f3a4a9599c132daa8cab96b5b0807add57
+          COPY addon/service/engine.py /opt/service/engine.py
+          LABEL io.hass.version="0.1.1"
+          DOCKER
+          test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' gigaedge-ha:0.1.1)" = linux/arm64
+      - name: Verify the shipped ASR setting
+        run: |
+          docker run -i --rm --network none -e PYTHONPATH=/opt/service:/opt/pylibs --entrypoint python gigaedge-ha:0.1.1 - <<'PY'
+          import json, tempfile
+          from pathlib import Path
+          from engine import prepare_graphs
+          with tempfile.TemporaryDirectory() as work:
+              prepare_graphs(Path("/opt/models"), Path(work), "")
+              nodes = json.loads((Path(work) / "asr/config.yaml").read_text())["nodes"]
+              onnx = next(n for n in nodes if n["name"] == "asr")["params"]["interpreter"]["onnx"]
+              assert onnx["optimization_level"] == "disable"
+          PY
+      - name: Run offline voice round trip in virtual house
+        run: ./scripts/check-image.sh gigaedge-ha:0.1.1
+      - name: Publish image and archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:0.1.1"
+          docker tag gigaedge-ha:0.1.1 "$image"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"
+          archive="$RUNNER_TEMP/gigaedge-ha-0.1.1-arm64.tar.gz"
+          docker save gigaedge-ha:0.1.1 | gzip -1 > "$archive"
+          cd "$RUNNER_TEMP"
+          sha256sum gigaedge-ha-0.1.1-arm64.tar.gz > SHA256SUMS
+          cd "$GITHUB_WORKSPACE"
+          gh release create v0.1.1 "$archive" "$RUNNER_TEMP/SHA256SUMS" \
+            --target "$(git rev-parse HEAD^)" --title 'Гига Ёж 0.1.1' --notes-file addon/CHANGELOG.md
