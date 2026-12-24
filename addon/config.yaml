@@ -1,7 +1,7 @@
 name: Гига Ёж
 slug: gigaedge
 description: Локальное голосовое управление на русском языке для HA Assist
-version: "0.1.0"
+version: "0.1.1"
 stage: experimental
 arch: [aarch64]
 homeassistant: "2026.9.0"

@@ -34,6 +34,9 @@ def prepare_graphs(models, working, room):
         graph["num_threads"] = 2
         if stage == "asr":
             graph["model_environments"]["asr_env"]["onnx"]["num_intra_threads"] = 2
+            # Each request starts a new worker. Skip ONNX graph rewrites on model load.
+            encoder = next(node for node in graph["nodes"] if node["name"] == "asr")
+            encoder["params"]["interpreter"]["onnx"]["optimization_level"] = "disable"
         if stage == "function_calling":
             graph["model_environments"]["mcp"] = config(models / "core/config.yaml")["model_environments"]["mcp"]
             for node in graph["nodes"]:
